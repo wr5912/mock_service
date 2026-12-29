@@ -7,7 +7,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.security_operations.catalog import EMERGENCY_CONFIRMATION_SCHEMA, POLICY_CONFIRMATION_SCHEMA, POLICY_DECISION_SCHEMA, POLICY_ENDPOINT_SELECTION, SOC_TOOLS, TOOL_INPUT_SCHEMAS
+from app.security_operations.catalog import EMERGENCY_CONFIRMATION_SCHEMA, POLICY_CONFIRMATION_SCHEMA, POLICY_DECISION_SCHEMA, POLICY_ENDPOINT_SELECTION, SOC_HTTP_ROUTES, SOC_TOOLS, TOOL_INPUT_SCHEMAS
 from app.security_operations.handlers import (
     confirm_emergency,
     emergency_result,
@@ -20,7 +20,7 @@ from app.security_operations.handlers import (
 from app.security_operations.state import MockError
 
 
-class GatewayBusinessResponse(BaseModel):
+class SocResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     code: int = Field(description="模拟业务结果码；成功为 200。")
@@ -32,7 +32,7 @@ class GatewayResponse(BaseModel):
 
     status: str = Field(description="Gateway 调用状态；成功为 success。")
     status_code: int = Field(description="模拟上游 HTTP 状态码。")
-    result: GatewayBusinessResponse
+    result: SocResponse
 
 
 class BusinessResponse(BaseModel):
@@ -75,6 +75,77 @@ def _soc_endpoint(resource_id: str, tool_name: str):
     return endpoint
 
 
+def _native_soc_endpoint(tool_name: str, parameters: list[dict], has_body: bool):
+    resource_id = SOC_TOOLS[tool_name]["resource_id"]
+
+    async def endpoint(request: Request):
+        try:
+            args = {}
+            for parameter in parameters:
+                name = parameter["name"]
+                supplied = request.path_params if parameter["in"] == "path" else request.query_params
+                if name not in supplied:
+                    continue
+                value = supplied[name]
+                kind = parameter["schema"]["type"]
+                try:
+                    if kind == "integer":
+                        value = int(value)
+                    elif kind == "boolean":
+                        value = {"true": True, "false": False}[value]
+                except (KeyError, ValueError):
+                    raise MockError(422, "模拟工具参数不符合输入合同") from None
+                args[name] = value
+            if has_body:
+                args["body"] = await _body(request)
+            return invoke_soc(resource_id, tool_name, args, "")["result"]
+        except MockError as error:
+            return JSONResponse({"code": error.status_code, "message": error.message}, status_code=error.status_code)
+
+    return endpoint
+
+
+def _register_native_soc(router: APIRouter) -> None:
+    groups = {}
+    for group, operations in SOC_HTTP_ROUTES.items():
+        routes = []
+        for method, path, operation in operations:
+            tool_name = f"ai_soc_{group}__{operation}"
+            schema = SOC_TOOLS[tool_name]["inputSchema"]
+            properties = schema["properties"]
+            parameters = [
+                {"name": name, "in": "path" if "{" + name + "}" in path else "query",
+                 "required": name in schema.get("required", ()), "schema": value}
+                for name, value in properties.items() if name != "body"
+            ]
+            body = properties.get("body")
+            openapi = {"parameters": parameters}
+            if body is not None:
+                openapi.update(_request_schema(body))
+            router.add_api_route(
+                path, _native_soc_endpoint(tool_name, parameters, body is not None),
+                methods=[method], response_model=SocResponse, operation_id=f"native_{group}__{operation}",
+                summary=f"SOC 原生模拟操作 {operation}",
+                description="读取基础模拟数据或更新当前隔离进程中的研判状态。",
+                tags=["SOC 原生 HTTP"], openapi_extra=openapi,
+            )
+            routes.append(router.routes[-1])
+        groups[group] = routes
+
+    @router.get("/api/v1/security-operations/native/{group}/openapi.json", include_in_schema=False)
+    def native_soc_openapi(group: str):
+        if group not in groups:
+            return _error(MockError(404, "未找到对应模拟服务"))
+        spec = get_openapi(
+            title=f"SOC {group} 原生 HTTP 模拟", version="0.1.0",
+            description="由该服务实际注册的原生 SOC 操作生成。", routes=groups[group], servers=[{"url": "/"}],
+        )
+        for methods in spec["paths"].values():
+            for operation in methods.values():
+                operation["operationId"] = operation["operationId"].removeprefix(f"native_{group}__")
+        return spec
+
+
 def create_router() -> APIRouter:
     router = APIRouter()
     for tool_name, tool in SOC_TOOLS.items():
@@ -115,6 +186,8 @@ def create_router() -> APIRouter:
             routes=soc_routes,
             servers=[{"url": "/"}],
         )
+
+    _register_native_soc(router)
 
     @router.post(
         "/api/v1/policy-configurations/endpoint-resolution/selection",

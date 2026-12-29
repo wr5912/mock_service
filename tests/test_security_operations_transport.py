@@ -181,6 +181,33 @@ def test_soc_openapi_describes_real_fixed_gateway_routes(client):
     assert payload["result"]["data"]["assetId"] == 9106
 
 
+def test_native_soc_catalog_and_pending_query(client):
+    operations = {}
+    for group in ("correlate", "detect", "event", "graph", "ingest", "master"):
+        response = client.get(f"/api/v1/security-operations/native/{group}/openapi.json")
+        assert response.status_code == 200
+        spec = response.json()
+        assert spec["servers"] == [{"url": "/"}]
+        for path, methods in spec["paths"].items():
+            for method, operation in methods.items():
+                operations[f"ai_soc_{group}__{operation['operationId']}"] = method, path, operation
+    assert operations.keys() == SOC_TOOLS.keys()
+    method, path, pending = operations["ai_soc_correlate__get_correlate_incident_judge_pending"]
+    assert (method, path) == ("get", "/correlate/incident/judge/pending")
+    assert {p["name"]: p["schema"]["type"] for p in pending["parameters"]} == {
+        "pageNum": "integer", "pageSize": "integer", "previewPriority": "boolean",
+    }
+    response = client.get(path, params={"pageNum": 1, "pageSize": 1, "previewPriority": "false"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["code"] == 200
+    assert payload["data"]["total"] == len(INCIDENT_IDS)
+    assert [item["incidentId"] for item in payload["data"]["rows"]] == [INCIDENT_IDS[0]]
+    invalid = client.get(path, params={"pageNum": 1, "pageSize": 1, "previewPriority": "invalid-marker"})
+    assert invalid.status_code == 422
+    assert "invalid-marker" not in invalid.text
+
+
 def test_report_mcp_returns_real_download_from_same_record(client):
     arguments = {
         "businessId": "mock-run",
@@ -206,10 +233,21 @@ def test_report_mcp_returns_real_download_from_same_record(client):
     assert client.get("/reports/unknown-basic-record.html").status_code == 404
 
 
-def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_content(client):
+@pytest.mark.parametrize("native", [False, True], ids=["gateway", "native"])
+def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_content(client, native):
     marker = "BASIC_MCP_UPLOAD_NOT_RETAINED"
 
     def soc(name, arguments):
+        if native:
+            if name == "ai_soc_correlate__create_incident_judgement_claim":
+                response = client.post(f"/correlate/incident/{arguments['incidentId']}/judgement/claim")
+            else:
+                assert name == "ai_soc_correlate__update_incident_judgement_result"
+                response = client.put(f"/correlate/incident/judgement/{arguments['judgementId']}/result",
+                                      json=arguments["body"])
+            assert response.status_code == 200
+            assert response.json()["code"] == 200
+            return response.json()["data"]
         path = f"/api/v1/mcp-resources/{SOC_TOOLS[name]['resource_id']}/tools/{name}/invoke"
         response = client.post(path, json={"arguments": arguments})
         assert response.status_code == 200
@@ -220,6 +258,8 @@ def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_cont
         run_id = f"run-00000000-0000-4000-8000-{index:012d}"
         incident_id = INCIDENT_IDS[index - 1]
         claim = soc("ai_soc_correlate__create_incident_judgement_claim", {"incidentId": incident_id})
+        if native:
+            assert client.post(f"/correlate/incident/{incident_id}/judgement/claim").status_code == 409
         soc("ai_soc_correlate__update_incident_judgement_result", {
             "judgementId": claim["judgementId"], "body": {"runId": run_id, "route": route, "verdict": "误报",
                 "validationStatus": "passed", "summary": marker, "reportHtml": marker,

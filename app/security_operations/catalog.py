@@ -348,3 +348,35 @@ SOC_TOOLS = {'ai_soc_correlate__get_correlate_incident_by_incident_id': {'resour
                                                              'properties': {'assetId': {'type': 'integer',
                                                                                         'format': 'int64'}},
                                                              'required': ['assetId']}}}
+
+SOC_HTTP_ROUTES = {
+    "correlate": (
+        ("GET", "/correlate/incident/judge/pending", "get_correlate_incident_judge_pending"),
+        ("GET", "/correlate/incident/{incidentId}", "get_correlate_incident_by_incident_id"),
+        ("POST", "/correlate/incident/{incidentId}/judgement/claim", "create_incident_judgement_claim"),
+        ("PUT", "/correlate/incident/judgement/{judgementId}/result", "update_incident_judgement_result"),
+        ("POST", "/correlate/incident/judgement/{judgementId}/fail", "create_correlate_incident_judgement_fail"),
+        ("GET", "/correlate/reasoning/rules/{ruleId}", "get_correlate_reasoning_rules_by_rule_id"),
+        ("GET", "/correlate/threat-intel", "get_correlate_threat_intel"),
+        ("GET", "/correlate/intel/check", "get_correlate_intel_check"),
+    ),
+    "detect": (
+        ("GET", "/detect/alert/{alertId}", "get_detect_alert_by_alert_id"),
+        ("GET", "/detect/whitelist/list", "list_detect_whitelist"),
+    ),
+    "event": (("POST", "/event/search", "search_event"),),
+    "graph": (
+        ("GET", "/graph/enrich/topology/{assetId}", "get_graph_enrich_topology_by_asset_id"),
+        ("GET", "/graph/identity/asset/{assetId}/accounts", "get_graph_identity_asset_accounts"),
+        ("GET", "/graph/lm/login-sequence", "get_graph_lm_login_sequence"),
+        ("GET", "/graph/flow/host-pair/ports", "get_graph_flow_host_pair_ports"),
+    ),
+    "ingest": (
+        ("GET", "/admin/ingest/devices/by-asset/{assetId}", "get_ingest_devices_by_asset_by_asset_id"),
+    ),
+    "master": (
+        ("GET", "/soc/asset/{assetId}", "get_soc_asset_by_asset_id"),
+        ("GET", "/soc/asset/{assetId}/importance", "get_soc_asset_importance"),
+        ("GET", "/soc/asset/{assetId}/biz-systems", "get_soc_asset_biz_systems"),
+    ),
+}
