@@ -18,7 +18,7 @@ from app.security_operations.transport import lifespan, mount_mcp
 
 
 @pytest.fixture(scope="module")
-def service_url():
+def client():
     app = FastAPI(lifespan=lifespan)
     app.include_router(create_router())
     mount_mcp(app)
@@ -33,7 +33,8 @@ def service_url():
         time.sleep(0.01)
     assert server.started, "隔离测试服务未能启动。"
     try:
-        yield f"http://127.0.0.1:{port}"
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10) as local:
+            yield local
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -46,15 +47,14 @@ def clean_state():
     reset_state()
 
 
-def rpc(service_url, group, method, params=None):
-    response = httpx.post(
-        f"{service_url}/mcp/{group}/",
+def rpc(client, group, method, params=None):
+    response = client.post(
+        f"/mcp/{group}/",
         headers={
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-11-25",
         },
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
-        timeout=10,
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -64,9 +64,9 @@ def rpc(service_url, group, method, params=None):
     ("group", "count"),
     [("sec-ops", 15), ("inspection", 3), ("policy-configuration", 7), ("emergency-action", 6), ("report", 1)],
 )
-def test_each_mcp_group_initializes_and_discovers(service_url, group, count):
+def test_each_mcp_group_initializes_and_discovers(client, group, count):
     response = rpc(
-        service_url,
+        client,
         group,
         "initialize",
         {
@@ -76,22 +76,22 @@ def test_each_mcp_group_initializes_and_discovers(service_url, group, count):
         },
     )
     assert response["result"]["protocolVersion"] == "2025-11-25"
-    initialized = httpx.post(
-        f"{service_url}/mcp/{group}/",
+    initialized = client.post(
+        f"/mcp/{group}/",
         headers={"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"},
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
     assert initialized.status_code == 202
-    tools = rpc(service_url, group, "tools/list")["result"]["tools"]
+    tools = rpc(client, group, "tools/list")["result"]["tools"]
     assert len(tools) == count
     assert len({tool["name"] for tool in tools}) == count
     assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
-    assert rpc(service_url, group, "resources/list")["result"]["resources"] == []
-    assert rpc(service_url, group, "resources/templates/list")["result"]["resourceTemplates"] == []
+    assert rpc(client, group, "resources/list")["result"]["resources"] == []
+    assert rpc(client, group, "resources/templates/list")["result"]["resourceTemplates"] == []
 
 
-def test_mcp_text_and_structured_results_match(service_url):
-    result = rpc(service_url, "sec-ops", "tools/call", {"name": "list_soc_asset", "arguments": {}})["result"]
+def test_mcp_text_and_structured_results_match(client):
+    result = rpc(client, "sec-ops", "tools/call", {"name": "list_soc_asset", "arguments": {}})["result"]
     assert not result["isError"]
     payload = json.loads(result["content"][0]["text"])
     assert payload == result["structuredContent"]
@@ -99,13 +99,13 @@ def test_mcp_text_and_structured_results_match(service_url):
     assert payload["data"]
 
 
-def test_policy_endpoint_tools_execute_over_real_mcp_transport(service_url):
+def test_policy_endpoint_tools_execute_over_real_mcp_transport(client):
     body = {"contract_version": "workbench-policy-endpoint-resolution/v1", "request_id": "mcp-basic-endpoints",
             "operation": "ADD", "action": "ALLOW", "source_query": "服务器", "destination_query": "mock-db",
             "protocol": "TCP", "destination_port": 443, "device_query": "测试防火墙"}
 
     def call(name, body):
-        result = rpc(service_url, "policy-configuration", "tools/call", {"name": name, "arguments": {"body": body}})["result"]
+        result = rpc(client, "policy-configuration", "tools/call", {"name": name, "arguments": {"body": body}})["result"]
         assert result["isError"] is False
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
         assert result["structuredContent"]["code"] == "200"
@@ -123,10 +123,10 @@ def test_policy_endpoint_tools_execute_over_real_mcp_transport(service_url):
     assert operation["confirmation_expires_at"]
 
 
-def test_unknown_mcp_tool_does_not_echo_input(service_url, caplog):
+def test_unknown_mcp_tool_does_not_echo_input(client, caplog):
     caplog.set_level(logging.DEBUG)
     result = rpc(
-        service_url,
+        client,
         "inspection",
         "tools/call",
         {"name": "unknown-basic-input-marker", "arguments": {"value": "unreturned-basic-marker"}},
@@ -148,10 +148,10 @@ def test_unknown_mcp_tool_does_not_echo_input(service_url, caplog):
         {"jsonrpc": "2.0", "id": 1, "method": "neutral-validation-marker"},
     ],
 )
-def test_sdk_protocol_errors_do_not_echo_input(service_url, payload, caplog):
+def test_sdk_protocol_errors_do_not_echo_input(client, payload, caplog):
     caplog.set_level(logging.DEBUG)
-    response = httpx.post(
-        f"{service_url}/mcp/sec-ops/",
+    response = client.post(
+        "/mcp/sec-ops/",
         headers={"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"},
         json=payload,
     )
@@ -161,8 +161,8 @@ def test_sdk_protocol_errors_do_not_echo_input(service_url, payload, caplog):
     assert "neutral-validation-marker" not in caplog.text
 
 
-def test_soc_openapi_describes_real_fixed_gateway_routes(service_url):
-    response = httpx.get(f"{service_url}/api/v1/security-operations/openapi.json")
+def test_soc_openapi_describes_real_fixed_gateway_routes(client):
+    response = client.get("/api/v1/security-operations/openapi.json")
     assert response.status_code == 200
     spec = response.json()
     assert spec["servers"] == [{"url": "/"}]
@@ -173,7 +173,7 @@ def test_soc_openapi_describes_real_fixed_gateway_routes(service_url):
     operation = spec["paths"][path]["post"]
     schema = operation["requestBody"]["content"]["application/json"]["schema"]
     assert "arguments" in schema["properties"]
-    result = httpx.post(f"{service_url}{path}", json={"arguments": {"assetId": 9106}})
+    result = client.post(path, json={"arguments": {"assetId": 9106}})
     assert result.status_code == 200
     payload = result.json()
     assert payload["status"] == "success"
@@ -181,7 +181,7 @@ def test_soc_openapi_describes_real_fixed_gateway_routes(service_url):
     assert payload["result"]["data"]["assetId"] == 9106
 
 
-def test_report_mcp_returns_real_download_from_same_record(service_url):
+def test_report_mcp_returns_real_download_from_same_record(client):
     arguments = {
         "businessId": "mock-run",
         "sourceModule": "threat-analysis",
@@ -191,27 +191,27 @@ def test_report_mcp_returns_real_download_from_same_record(service_url):
         "fileName": "report.html",
         "fileContentBase64": "PGgxPk9LPC9oMT4=",
     }
-    result = rpc(service_url, "report", "tools/call", {"name": "save_persistence_result", "arguments": arguments})["result"]
+    result = rpc(client, "report", "tools/call", {"name": "save_persistence_result", "arguments": arguments})["result"]
     assert not result["isError"]
     data = json.loads(result["content"][0]["text"])["data"]
     assert data["id"]
     assert data["originalContentStored"] is False
     assert data["metadataStatus"] == "UNLINKED"
-    assert urlsplit(data["downloadUrl"]).netloc == urlsplit(service_url).netloc
-    download = httpx.get(data["downloadUrl"])
+    assert urlsplit(data["downloadUrl"]).netloc == urlsplit(str(client.base_url)).netloc
+    download = client.get(data["downloadUrl"])
     assert download.status_code == 200
     assert download.headers["content-type"].startswith("text/html")
     assert "<html" in download.text
     assert "PGgxPk9LPC9oMT4=" not in download.text
-    assert httpx.get(f"{service_url}/reports/unknown-basic-record.html").status_code == 404
+    assert client.get("/reports/unknown-basic-record.html").status_code == 404
 
 
-def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_content(service_url):
+def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_content(client):
     marker = "BASIC_MCP_UPLOAD_NOT_RETAINED"
 
     def soc(name, arguments):
         path = f"/api/v1/mcp-resources/{SOC_TOOLS[name]['resource_id']}/tools/{name}/invoke"
-        response = httpx.post(service_url + path, json={"arguments": arguments})
+        response = client.post(path, json={"arguments": arguments})
         assert response.status_code == 200
         return response.json()["result"]["data"]
 
@@ -227,14 +227,15 @@ def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_cont
         arguments = {"businessId": run_id, "sourceModule": "threat-analysis", "revision": 1,
                      "resultType": "report", "contentType": "text/html", "fileName": incident_id + "-" + run_id + ".html",
                      "fileContentBase64": base64.b64encode(("<article>" + marker + "</article>").encode()).decode()}
-        response = rpc(service_url, "report", "tools/call", {"name": "save_persistence_result", "arguments": arguments})["result"]
+        response = rpc(client, "report", "tools/call", {"name": "save_persistence_result", "arguments": arguments})["result"]
         assert not response["isError"]
         assert json.loads(response["content"][0]["text"]) == response["structuredContent"]
         data = response["structuredContent"]["data"]
         assert data["metadataStatus"] == "LINKED"
         assert data["originalContentStored"] is False
         assert data["reportMetadata"] == {"kind": "threat_analysis", "runId": run_id, "incidentId": incident_id, "route": route}
-        download = httpx.get(data["downloadUrl"])
+        assert urlsplit(data["downloadUrl"]).netloc == urlsplit(str(client.base_url)).netloc
+        download = client.get(data["downloadUrl"])
         assert download.status_code == 200
         assert download.headers["content-type"].startswith("text/html")
         assert all(value in download.text for value in (data["id"], run_id, incident_id, route))
@@ -243,22 +244,22 @@ def test_two_report_mcp_downloads_match_soc_run_metadata_without_reflecting_cont
     assert downloads[0] != downloads[1]
 
 
-def test_http_errors_do_not_reflect_invalid_body(service_url):
+def test_http_errors_do_not_reflect_invalid_body(client):
     name = "ai_soc_master__get_soc_asset_by_asset_id"
     path = f"/api/v1/mcp-resources/{SOC_TOOLS[name]['resource_id']}/tools/{name}/invoke"
-    response = httpx.post(f"{service_url}{path}", json={"arguments": "basic-invalid-input-marker"})
+    response = client.post(path, json={"arguments": "basic-invalid-input-marker"})
     assert response.status_code == 422
     assert "basic-invalid-input-marker" not in response.text
     no_args_name = "ai_soc_detect__list_detect_whitelist"
     no_args_path = f"/api/v1/mcp-resources/{SOC_TOOLS[no_args_name]['resource_id']}/tools/{no_args_name}/invoke"
-    response = httpx.post(f"{service_url}{no_args_path}", json={})
+    response = client.post(no_args_path, json={})
     assert response.status_code == 422
     assert response.json() == {"detail": "arguments 必须是 JSON 对象。"}
-    response = httpx.post(
-        f"{service_url}/api/v1/emergency-actions/unknown-basic-operation/confirmations",
+    response = client.post(
+        "/api/v1/emergency-actions/unknown-basic-operation/confirmations",
         content="basic-invalid-json-marker",
         headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 422
     assert "basic-invalid-json-marker" not in response.text
-    assert httpx.get(f"{service_url}/api/v1/emergency-actions/unknown-basic-operation/result").status_code == 404
+    assert client.get("/api/v1/emergency-actions/unknown-basic-operation/result").status_code == 404
