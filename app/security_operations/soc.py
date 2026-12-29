@@ -80,13 +80,17 @@ def soc_data(tool_name, args):
     if suffix in {"get_graph_lm_login_sequence", "get_graph_flow_host_pair_ports"}:
         return []
     if suffix == "get_correlate_incident_judge_pending":
-        if not 1 <= args.get("pageSize", 20) <= 100:
-            raise MockError(422, "待研判分页大小须介于 1 与 100")
-        rows = [{"incidentId": key, "title": "例行运维检查测试事件"}
-                for key in INCIDENT_IDS if key not in STATE["claims"]]
         size = args.get("pageSize", 20)
-        offset = (max(1, args.get("pageNum", 1)) - 1) * size
-        return {"rows": rows[offset:offset + size], "total": len(rows)}
+        if not 1 <= size <= 100:
+            raise MockError(422, "待研判分页大小须介于 1 与 100")
+        page = max(1, args.get("pageNum", 1))
+        preview = args.get("previewPriority", False)
+        mode = "OBSERVE" if preview else "ENFORCE"
+        rows = [{"incidentId": key, "title": "例行运维检查测试事件", "queueMode": mode, "queueState": "ELIGIBLE"}
+                for key in INCIDENT_IDS if key not in STATE["claims"]]
+        offset = (page - 1) * size
+        return {"rows": rows[offset:offset + size], "total": len(rows),
+                "pageNum": page, "pageSize": size, "previewPriority": preview}
     if suffix == "create_incident_judgement_claim":
         incident_id = args["incidentId"]
         incident(incident_id)

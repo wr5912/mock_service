@@ -183,7 +183,9 @@ def test_soc_claim_writeback_and_pending_share_identity():
     pending = "ai_soc_correlate__get_correlate_incident_judge_pending"
     assert soc(pending, {"pageNum": 1, "pageSize": 100})["total"] == 2
     claim = soc("ai_soc_correlate__create_incident_judgement_claim", {"incidentId": INCIDENT_IDS[0]})
-    assert soc(pending, {})["total"] == 1
+    next_page = soc(pending, {})
+    assert next_page["total"] == 1
+    assert [row["incidentId"] for row in next_page["rows"]] == [INCIDENT_IDS[1]]
     with pytest.raises(MockError) as failure:
         soc("ai_soc_correlate__create_incident_judgement_claim", {"incidentId": INCIDENT_IDS[0]})
     assert failure.value.status_code == 409

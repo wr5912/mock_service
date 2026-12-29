@@ -201,8 +201,16 @@ def test_native_soc_catalog_and_pending_query(client):
     assert response.status_code == 200
     payload = response.json()
     assert payload["code"] == 200
-    assert payload["data"]["total"] == len(INCIDENT_IDS)
-    assert [item["incidentId"] for item in payload["data"]["rows"]] == [INCIDENT_IDS[0]]
+    data = payload["data"]
+    assert (data["pageNum"], data["pageSize"], data["total"], data["previewPriority"]) == (1, 1, len(INCIDENT_IDS), False)
+    first, = data["rows"]
+    assert (first["incidentId"], first["queueMode"], first["queueState"]) == (INCIDENT_IDS[0], "ENFORCE", "ELIGIBLE")
+    preview = client.get(path, params={"pageNum": 2, "pageSize": 1, "previewPriority": "true"})
+    assert preview.status_code == 200
+    preview_data = preview.json()["data"]
+    assert preview_data["previewPriority"] is True
+    second, = preview_data["rows"]
+    assert (second["incidentId"], second["queueMode"], second["queueState"]) == (INCIDENT_IDS[1], "OBSERVE", "ELIGIBLE")
     invalid = client.get(path, params={"pageNum": 1, "pageSize": 1, "previewPriority": "invalid-marker"})
     assert invalid.status_code == 422
     assert "invalid-marker" not in invalid.text
