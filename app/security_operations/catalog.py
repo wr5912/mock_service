@@ -10,6 +10,8 @@ def obj(properties=None, required=()):
 TEXT = {"type": "string", "minLength": 1, "maxLength": 512}
 IDENTIFIER = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]{1,128}$"}
 INTEGER = {"type": "integer"}
+BOOLEAN = {"type": "boolean"}
+NUMBER = {"type": "number"}
 ASSET = {"type": "integer", "minimum": 1}
 OPERATION = obj({"operationId": IDENTIFIER}, ["operationId"])
 BODY = {"type": "object"}
@@ -36,7 +38,7 @@ DESCRIPTIONS = {
     "search_graph_assets": "按资产名称、主机名、IP 或标识搜索基础模拟资产，q 为检索文本。",
     "get_graph_resolve_ip_host": "将模拟 IP 解析为对应主机资产。",
     "get_soc_asset_by_asset_id": "按整数 assetId 查询基础模拟资产详情。",
-    "list_soc_asset": "分页查询基础模拟资产清单，可按 IP 或 keyword 筛选。",
+    "list_soc_asset": "分页查询基础模拟资产清单，可按 IP、精确主机名或 keyword 筛选。",
     "get_soc_asset_biz_systems": "查询模拟资产所属的测试业务系统。",
     "get_soc_asset_vulnerabilities": "查询模拟资产的基础检查结果，当前没有待处理项。",
     "get_ingest_devices_by_asset_by_asset_id": "查询模拟资产绑定的正常采集器。",
@@ -130,7 +132,7 @@ TOOL_GROUPS = {
         tool("search_graph_assets", obj({"q": TEXT, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, ["q"])),
         tool("get_graph_resolve_ip_host", obj({"ip": TEXT}, ["ip"])),
         tool("get_soc_asset_by_asset_id", obj({"assetId": ASSET}, ["assetId"])),
-        tool("list_soc_asset", obj({"ip": TEXT, "keyword": TEXT, "pageNum": ASSET, "pageSize": ASSET})),
+        tool("list_soc_asset", obj({"ip": TEXT, "hostname": TEXT, "keyword": TEXT, "pageNum": ASSET, "pageSize": ASSET})),
         tool("get_soc_asset_biz_systems", obj({"assetId": ASSET}, ["assetId"])),
         tool("get_soc_asset_vulnerabilities", obj({"assetId": ASSET}, ["assetId"])),
         tool("get_ingest_devices_by_asset_by_asset_id", obj({"assetId": ASSET}, ["assetId"])),
@@ -187,7 +189,7 @@ TOOL_GROUPS = {
     }, ["businessId", "sourceModule", "revision", "resultType", "contentType", "fileName", "fileContentBase64"]))],
 }
 
-# 以下仅保存当前固定代码实际调用的 19 项，不包含上游其他能力。
+# 仅登记业务流程实际调用的 SOC 操作。
 SOC_TOOLS = {'ai_soc_correlate__get_correlate_incident_by_incident_id': {'resource_id': 'cb220340-41b9-4b04-a521-c6f687095016',
                                                              'inputSchema': {'type': 'object',
                                                                              'properties': {'incidentId': {'type': 'string'}},
@@ -349,10 +351,45 @@ SOC_TOOLS = {'ai_soc_correlate__get_correlate_incident_by_incident_id': {'resour
                                                                                         'format': 'int64'}},
                                                              'required': ['assetId']}}}
 
+NATIVE_SOC_TOOLS = SOC_TOOLS.copy()
+SOC_RESOURCE_IDS = {name.split("__", 1)[0]: definition["resource_id"] for name, definition in SOC_TOOLS.items()}
+for group, operations in {
+    "correlate": {
+        "get_correlate_incident": obj({
+            **dict.fromkeys(("status", "severity", "incidentType", "createdFrom", "createdTo", "orderBy", "source",
+                             "judgeStatus", "judgeVerdict", "judgeValidationStatus"), TEXT),
+            "minConfidence": NUMBER, "maxConfidence": NUMBER, "pageNum": ASSET, "pageSize": ASSET,
+        }),
+        "get_correlate_incident_judgements": obj({"incidentId": IDENTIFIER}, ["incidentId"]),
+        "get_correlate_incident_judgement_report": obj({"judgementId": IDENTIFIER}, ["judgementId"]),
+    },
+    "graph": {"get_graph_path_query": obj({
+        "srcIp": TEXT, "dstIp": TEXT, "port": INTEGER, "protocol": TEXT,
+        "includeTrafficEvidence": BOOLEAN, "includeNetworkPath": BOOLEAN,
+    }, ["srcIp", "dstIp"])},
+    "ingest": {"get_ingest_dispatch_dispatchable_devices": obj({
+        "configKind": TEXT, "operation": TEXT,
+    }, ["configKind"])},
+    "master": {"list_soc_asset": obj({
+        **dict.fromkeys(("ip", "hostname", "keyword", "source", "layerId", "online", "assetType", "vendor", "status",
+                         "techStatus", "sortField", "sortOrder", "collectionStatus", "modelIds", "assetView", "bizIds",
+                         "bizAssociation"), TEXT),
+        **dict.fromkeys(("pageNum", "pageSize"), ASSET),
+        **dict.fromkeys(("excludeLayerId", "deptId", "hostAssetId"), INTEGER),
+        **dict.fromkeys(("collectAnomaly", "includeUnits", "rootOnly"), BOOLEAN),
+    })},
+}.items():
+    for operation, schema in operations.items():
+        service = f"ai_soc_{group}"
+        NATIVE_SOC_TOOLS[f"{service}__{operation}"] = {"resource_id": SOC_RESOURCE_IDS[service], "inputSchema": schema}
+
 SOC_HTTP_ROUTES = {
     "correlate": (
+        ("GET", "/correlate/incident", "get_correlate_incident"),
         ("GET", "/correlate/incident/judge/pending", "get_correlate_incident_judge_pending"),
         ("GET", "/correlate/incident/{incidentId}", "get_correlate_incident_by_incident_id"),
+        ("GET", "/correlate/incident/{incidentId}/judgements", "get_correlate_incident_judgements"),
+        ("GET", "/correlate/incident/judgement/{judgementId}/report", "get_correlate_incident_judgement_report"),
         ("POST", "/correlate/incident/{incidentId}/judgement/claim", "create_incident_judgement_claim"),
         ("PUT", "/correlate/incident/judgement/{judgementId}/result", "update_incident_judgement_result"),
         ("POST", "/correlate/incident/judgement/{judgementId}/fail", "create_correlate_incident_judgement_fail"),
@@ -366,15 +403,18 @@ SOC_HTTP_ROUTES = {
     ),
     "event": (("POST", "/event/search", "search_event"),),
     "graph": (
+        ("GET", "/graph/path/query", "get_graph_path_query"),
         ("GET", "/graph/enrich/topology/{assetId}", "get_graph_enrich_topology_by_asset_id"),
         ("GET", "/graph/identity/asset/{assetId}/accounts", "get_graph_identity_asset_accounts"),
         ("GET", "/graph/lm/login-sequence", "get_graph_lm_login_sequence"),
         ("GET", "/graph/flow/host-pair/ports", "get_graph_flow_host_pair_ports"),
     ),
     "ingest": (
+        ("GET", "/admin/ingest/dispatch/dispatchable-devices", "get_ingest_dispatch_dispatchable_devices"),
         ("GET", "/admin/ingest/devices/by-asset/{assetId}", "get_ingest_devices_by_asset_by_asset_id"),
     ),
     "master": (
+        ("GET", "/soc/asset/list", "list_soc_asset"),
         ("GET", "/soc/asset/{assetId}", "get_soc_asset_by_asset_id"),
         ("GET", "/soc/asset/{assetId}/importance", "get_soc_asset_importance"),
         ("GET", "/soc/asset/{assetId}/biz-systems", "get_soc_asset_biz_systems"),

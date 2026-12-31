@@ -20,11 +20,11 @@ class MockError(Exception):
 LOCK = RLock()
 STATE = {name: {} for name in ("inspection", "policy", "policy_endpoints", "emergency", "claims", "writebacks", "reports", "requests")}
 ASSETS = [
-    {"assetId": 9106, "id": 9106, "name": "测试应用服务器", "hostname": "mock-app", "ip": "192.0.2.10", "status": "ONLINE", "importance": "NORMAL", "type": "SERVER"},
-    {"assetId": 9107, "id": 9107, "name": "测试数据库服务器", "hostname": "mock-db", "ip": "192.0.2.20", "status": "ONLINE", "importance": "NORMAL", "type": "SERVER"},
-    {"assetId": 9200, "id": 9200, "name": "测试防火墙", "hostname": "mock-firewall", "ip": "192.0.2.1", "status": "ONLINE", "importance": "NORMAL", "type": "FIREWALL"},
+    {"assetId": 9106, "id": 9106, "name": "测试应用服务器", "hostname": "mock-app", "ip": "192.0.2.10", "status": "ONLINE", "importance": "NORMAL", "type": "SERVER", "assetType": "server", "online": "online"},
+    {"assetId": 9107, "id": 9107, "name": "测试数据库服务器", "hostname": "mock-db", "ip": "192.0.2.20", "status": "ONLINE", "importance": "NORMAL", "type": "SERVER", "assetType": "server", "online": "online"},
+    {"assetId": 9200, "id": 9200, "name": "测试防火墙", "hostname": "mock-firewall", "ip": "192.0.2.1", "status": "ONLINE", "importance": "NORMAL", "type": "FIREWALL", "assetType": "firewall", "online": "online"},
 ]
-INCIDENT_IDS = ("INC-20261015-000001", "INC-20261015-000002")
+INCIDENT_IDS = tuple(f"INC-20261015-{index:06d}" for index in range(1, 25))
 HTML = ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<title>基础模拟报告</title></head><body><h1>基础模拟报告</h1>'
         '<p>本文件仅包含基础模拟元数据，不表示真实业务结论。上传的报告正文未保存，也未回显。</p>'

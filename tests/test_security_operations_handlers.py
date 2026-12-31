@@ -181,11 +181,14 @@ def test_emergency_cancel_and_bad_proof_are_not_execution():
 
 def test_soc_claim_writeback_and_pending_share_identity():
     pending = "ai_soc_correlate__get_correlate_incident_judge_pending"
-    assert soc(pending, {"pageNum": 1, "pageSize": 100})["total"] == 2
+    pages = [soc(pending, {"pageNum": page, "pageSize": 5, "previewPriority": False}) for page in range(1, 5)]
+    assert [row["incidentId"] for page in pages for row in page["rows"]] == list(INCIDENT_IDS[:20])
+    assert all(page["total"] == len(INCIDENT_IDS) for page in pages)
+    assert pages[0]["rows"][1]["queueReason"] == "LEASE_RECOVERY"
     claim = soc("ai_soc_correlate__create_incident_judgement_claim", {"incidentId": INCIDENT_IDS[0]})
     next_page = soc(pending, {})
-    assert next_page["total"] == 1
-    assert [row["incidentId"] for row in next_page["rows"]] == [INCIDENT_IDS[1]]
+    assert next_page["total"] == len(INCIDENT_IDS) - 1
+    assert [row["incidentId"] for row in next_page["rows"]] == list(INCIDENT_IDS[1:21])
     with pytest.raises(MockError) as failure:
         soc("ai_soc_correlate__create_incident_judgement_claim", {"incidentId": INCIDENT_IDS[0]})
     assert failure.value.status_code == 409

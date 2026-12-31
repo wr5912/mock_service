@@ -7,7 +7,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.security_operations.catalog import EMERGENCY_CONFIRMATION_SCHEMA, POLICY_CONFIRMATION_SCHEMA, POLICY_DECISION_SCHEMA, POLICY_ENDPOINT_SELECTION, SOC_HTTP_ROUTES, SOC_TOOLS, TOOL_INPUT_SCHEMAS
+from app.security_operations.catalog import EMERGENCY_CONFIRMATION_SCHEMA, NATIVE_SOC_TOOLS, POLICY_CONFIRMATION_SCHEMA, POLICY_DECISION_SCHEMA, POLICY_ENDPOINT_SELECTION, SOC_HTTP_ROUTES, SOC_TOOLS, TOOL_INPUT_SCHEMAS
 from app.security_operations.handlers import (
     confirm_emergency,
     emergency_result,
@@ -25,6 +25,12 @@ class SocResponse(BaseModel):
 
     code: int = Field(description="模拟业务结果码；成功为 200。")
     data: Any = Field(description="当前 SOC 工具对应的基础模拟结果。")
+
+
+class SocTableResponse(BaseModel):
+    code: int
+    rows: list[dict[str, Any]]
+    total: int
 
 
 class GatewayResponse(BaseModel):
@@ -76,7 +82,8 @@ def _soc_endpoint(resource_id: str, tool_name: str):
 
 
 def _native_soc_endpoint(tool_name: str, parameters: list[dict], has_body: bool):
-    resource_id = SOC_TOOLS[tool_name]["resource_id"]
+    resource_id = NATIVE_SOC_TOOLS[tool_name]["resource_id"]
+    operation = tool_name.split("__", 1)[1]
 
     async def endpoint(request: Request):
         try:
@@ -91,6 +98,8 @@ def _native_soc_endpoint(tool_name: str, parameters: list[dict], has_body: bool)
                 try:
                     if kind == "integer":
                         value = int(value)
+                    elif kind == "number":
+                        value = float(value)
                     elif kind == "boolean":
                         value = {"true": True, "false": False}[value]
                 except (KeyError, ValueError):
@@ -98,7 +107,12 @@ def _native_soc_endpoint(tool_name: str, parameters: list[dict], has_body: bool)
                 args[name] = value
             if has_body:
                 args["body"] = await _body(request)
-            return invoke_soc(resource_id, tool_name, args, "")["result"]
+            result = invoke_soc(resource_id, tool_name, args, "", catalog=NATIVE_SOC_TOOLS)["result"]
+            if operation == "get_correlate_incident_judgement_report":
+                return HTMLResponse(result["data"])
+            if operation == "list_soc_asset":
+                return {"code": result["code"], **result["data"]}
+            return result
         except MockError as error:
             return JSONResponse({"code": error.status_code, "message": error.message}, status_code=error.status_code)
 
@@ -111,7 +125,7 @@ def _register_native_soc(router: APIRouter) -> None:
         routes = []
         for method, path, operation in operations:
             tool_name = f"ai_soc_{group}__{operation}"
-            schema = SOC_TOOLS[tool_name]["inputSchema"]
+            schema = NATIVE_SOC_TOOLS[tool_name]["inputSchema"]
             properties = schema["properties"]
             parameters = [
                 {"name": name, "in": "path" if "{" + name + "}" in path else "query",
@@ -122,9 +136,11 @@ def _register_native_soc(router: APIRouter) -> None:
             openapi = {"parameters": parameters}
             if body is not None:
                 openapi.update(_request_schema(body))
+            is_html = operation == "get_correlate_incident_judgement_report"
             router.add_api_route(
                 path, _native_soc_endpoint(tool_name, parameters, body is not None),
-                methods=[method], response_model=SocResponse, operation_id=f"native_{group}__{operation}",
+                methods=[method], response_model=None if is_html else SocTableResponse if operation == "list_soc_asset" else SocResponse,
+                response_class=HTMLResponse if is_html else JSONResponse, operation_id=f"native_{group}__{operation}",
                 summary=f"SOC 原生模拟操作 {operation}",
                 description="读取基础模拟数据或更新当前隔离进程中的研判状态。",
                 tags=["SOC 原生 HTTP"], openapi_extra=openapi,

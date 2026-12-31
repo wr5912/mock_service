@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.main import app
-from app.security_operations.state import STATE
+from app.security_operations.state import INCIDENT_IDS, STATE
 
 
 client = TestClient(app)
@@ -46,9 +46,9 @@ def test_two_steps_keep_asset_identity_and_return_basic_groups(asset_id, alert_i
     assert second.status_code == 200
     data = second.json()["data"]
     assert second.json()["code"] == 200
-    assert data["totalGroups"] == data["totalAlerts"] == 1
+    assert data["totalGroups"] == data["totalAlerts"] == len(INCIDENT_IDS) // 2
     assert data["pageNum"] == data["pageSize"] == 1
-    assert data["truncated"] is False
+    assert data["truncated"] is True
     assert len(data["groups"]) == 1
     group = data["groups"][0]
     assert group["assetId"] == asset_id
@@ -65,9 +65,14 @@ def test_alert_pagination_keeps_totals_and_does_not_invent_more_groups() -> None
     response = client.get(BASE + "/alerts", params={"assetId": "9106", "pageNum": 2, "pageSize": 1})
     assert response.status_code == 200
     data = response.json()["data"]
-    assert data["groups"] == []
-    assert data["totalGroups"] == data["totalAlerts"] == 1
+    assert data["groups"][0]["alerts"][0]["alert_id"] == "MOCK-ALERT-000003"
+    assert data["groups"][0]["assetId"] == 9106
+    assert data["totalGroups"] == data["totalAlerts"] == len(INCIDENT_IDS) // 2
     assert data["pageNum"] == 2
+    past_end = client.get(BASE + "/alerts", params={"assetId": "9106", "pageNum": data["totalGroups"] + 1, "pageSize": 1})
+    assert past_end.status_code == 200
+    assert past_end.json()["data"]["groups"] == []
+    assert past_end.json()["data"]["totalGroups"] == data["totalGroups"]
 
 
 def test_existing_asset_without_alerts_returns_an_empty_success() -> None:

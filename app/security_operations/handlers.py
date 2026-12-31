@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from .catalog import POLICY_DECISION_SCHEMA, SOC_TOOLS, TOOL_GROUPS, TOOL_INPUT_SCHEMAS
 from .emergency import confirm_emergency as _confirm_emergency, emergency_result as _emergency_result, invoke_emergency
 from .policy import decide_policy as _decide_policy, invoke_policy
-from .soc import context, incident, soc_data
+from .soc import asset_page, context, incident, soc_data
 from .state import ASSETS, HTML, INCIDENT_IDS, LOCK, STATE, MockError, asset, identifier, lookup, remember, replay, reset_state, validate_identifier
 
 
@@ -41,14 +41,8 @@ def report_html(report_id):
 
 def sec_ops(name, args):
     if name in {"search_graph_assets", "list_soc_asset"}:
-        query = args.get("q", args.get("ip", args.get("keyword", "")))
-        rows = [deepcopy(row) for row in ASSETS if not query or any(query.lower() in str(row[key]).lower()
-                                                                  for key in ("assetId", "name", "hostname", "ip"))]
-        size = args.get("limit", args.get("pageSize", 20))
-        page = args.get("pageNum", 1)
-        if isinstance(size, bool) or size < 1 or size > 100 or page < 1:
-            raise MockError(422, "模拟分页参数无效")
-        return {"items": rows[(page - 1) * size:page * size], "total": len(rows)}
+        data = asset_page({"keyword": args["q"], "pageSize": args.get("limit", 20)} if name == "search_graph_assets" else args)
+        return {"items": data["rows"], "total": data["total"]}
     if name == "get_graph_resolve_ip_host":
         return {"hosts": [asset(args["ip"])]}
     kinds = {"get_soc_asset_by_asset_id": "asset", "get_soc_asset_biz_systems": "business",
@@ -178,8 +172,8 @@ def invoke(group, name, args, base_url):
                 "message": "基础模拟数据", "data": data}
 
 
-def invoke_soc(resource_id, tool_name, args, base_url):
-    definition = SOC_TOOLS.get(tool_name)
+def invoke_soc(resource_id, tool_name, args, base_url, *, catalog=SOC_TOOLS):
+    definition = catalog.get(tool_name)
     if definition is None or definition["resource_id"] != resource_id:
         raise MockError(404, "未找到对应模拟资源或工具")
     validate(definition["inputSchema"], args)

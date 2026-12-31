@@ -11,7 +11,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from app.security_operations.catalog import SOC_TOOLS
+from app.security_operations.catalog import NATIVE_SOC_TOOLS, SOC_TOOLS
 from app.security_operations.router import create_router
 from app.security_operations.state import INCIDENT_IDS, reset_state
 from app.security_operations.transport import lifespan, mount_mcp
@@ -191,7 +191,7 @@ def test_native_soc_catalog_and_pending_query(client):
         for path, methods in spec["paths"].items():
             for method, operation in methods.items():
                 operations[f"ai_soc_{group}__{operation['operationId']}"] = method, path, operation
-    assert operations.keys() == SOC_TOOLS.keys()
+    assert operations.keys() == NATIVE_SOC_TOOLS.keys()
     method, path, pending = operations["ai_soc_correlate__get_correlate_incident_judge_pending"]
     assert (method, path) == ("get", "/correlate/incident/judge/pending")
     assert {p["name"]: p["schema"]["type"] for p in pending["parameters"]} == {
@@ -214,6 +214,50 @@ def test_native_soc_catalog_and_pending_query(client):
     invalid = client.get(path, params={"pageNum": 1, "pageSize": 1, "previewPriority": "invalid-marker"})
     assert invalid.status_code == 422
     assert "invalid-marker" not in invalid.text
+
+
+def test_native_soc_search_and_historical_report_share_judgement_identity(client):
+    incident_id = INCIDENT_IDS[0]
+    root = "/correlate/incident"
+    assert client.get(root, params={"judgeStatus": "NONE", "pageSize": 1}).json()["data"]["rows"][0]["incidentId"] == incident_id
+    assert client.get(root, params={"createdFrom": "2026-10-16T01:00:00Z"}).json()["data"]["total"] == 0
+    claim = client.post(f"{root}/{incident_id}/judgement/claim").json()["data"]
+    judgement_id = claim["judgementId"]
+    report_url = f"{root}/judgement/{judgement_id}/report"
+    assert client.get(report_url).status_code == 404
+    assert client.get(f"{root}/judge/pending").json()["data"]["rows"][0]["incidentId"] == INCIDENT_IDS[1]
+    update = client.put(f"{root}/judgement/{judgement_id}/result", json={
+        "runId": "run-fixture", "route": "full", "verdict": "误报", "confidence": 0.8,
+        "summary": "模拟研判摘要", "validationStatus": "PASSED", "resultJson": {}, "reportHtml": "upload_marker",
+    })
+    assert update.status_code == 200
+    search = client.get(root, params={"judgeStatus": "DONE", "judgeVerdict": "FALSE_POSITIVE", "minConfidence": 0.8})
+    assert search.json()["data"]["total"] == 1
+    other = client.get(f"{root}/{INCIDENT_IDS[1]}/judgements").json()["data"]
+    assert other == {"records": [], "total": 0}
+    row, = client.get(f"{root}/{incident_id}/judgements").json()["data"]["records"]
+    body = client.get(report_url)
+    assert body.headers["content-type"].startswith("text/html")
+    assert row["judgementId"] == judgement_id and row["runId"] == "run-fixture"
+    assert row["reportBytes"] == len(body.content)
+    assert incident_id in body.text and judgement_id in body.text and "upload_marker" not in body.text
+
+
+def test_native_soc_links_assets_path_and_dispatchable_firewall(client):
+    def lookup(hostname):
+        result = client.get("/soc/asset/list", params={"hostname": hostname}).json()
+        assert result["code"] == 200 and result["total"] == 1
+        asset, = result["rows"]
+        return asset
+
+    source, target = lookup("mock-app"), lookup("mock-db")
+    query = {"srcIp": source["ip"], "dstIp": target["ip"], "includeNetworkPath": "true"}
+    paths = client.get("/graph/path/query", params=query).json()["data"]["networkPath"]["candidates"]
+    assert client.get("/graph/path/query", params={**query, "dstIp": "192.0.2.99"}).json()["data"]["networkPath"] is None
+    firewall = lookup("mock-firewall")
+    available = client.get("/admin/ingest/dispatch/dispatchable-devices", params={"configKind": "ACL", "operation": "ADD"})
+    assert available.json()["data"] == [{"assetId": firewall["assetId"], "deviceId": str(firewall["assetId"])}]
+    assert paths == [{"complete": True, "firewallVids": [f"asset:{firewall['assetId']}"]}]
 
 
 def test_report_mcp_returns_real_download_from_same_record(client):
